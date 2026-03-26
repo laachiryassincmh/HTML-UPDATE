@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Email Header Processor v8</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<style>
+body { margin:0; background:#f3f7fb; font-family: Arial, sans-serif; color:#333; }
+h2 { margin:0 0 15px 0; font-size:20px; }
+.wrapper { max-width:1200px; margin:40px auto; padding:20px; display:flex; flex-direction:column; gap:25px; }
+.flex-row { display:flex; gap:20px; }
+.box { background:white; padding:25px; border-radius:12px; box-shadow:0 4px 10px rgba(0,0,0,0.07); flex:1; }
+
+textarea {
+width:100%;
+height:240px;
+max-height:320px;
+overflow:auto;
+border-radius:10px;
+border:1px solid #ccc;
+padding:12px;
+resize:vertical;
+font-family: monospace;
+}
+
+#outputHeaders{
+max-height:400px;
+overflow:auto;
+}
+
+input[type="text"] {
+width:100%;
+padding:10px;
+border-radius:8px;
+border:1px solid #ccc;
+margin-top:5px;
+margin-bottom:15px;
+}
+
+.options label { display:block; margin-bottom:8px; cursor:pointer; }
+
+button {
+background: linear-gradient(90deg, #2ecc71, #27ae60);
+padding:12px 25px;
+border:none;
+color:white;
+border-radius:10px;
+font-size:16px;
+cursor:pointer;
+margin-top:10px;
+transition:0.2s;
+}
+
+button:hover { opacity:0.9; }
+
+#copyButton {
+background:#3498db;
+margin-left:10px;
+}
+
+#processBtn.loading{
+opacity:0.7;
+cursor:not-allowed;
+}
+</style>
+
+</head>
+
+<body>
+
+<div class="wrapper">
+
+  <div class="flex-row">
+    <div class="box">
+      <h2>📥 Input Headers</h2>
+      <textarea id="inputHeaders" placeholder="Paste raw email headers here..."></textarea>
+    </div>
+
+```
+<div class="box">
+  <h2>⚙️ Processing Options</h2>
+
+  <label>Domain Replacement:</label>
+  <input type="text" id="domainReplace" placeholder="Example: [P_RPATH]">
+
+  <label>Message-ID Tag Replacement:</label>
+  <input type="text" id="messageTag" placeholder="Example: [EID]">
+
+  <label>Subject Replacement:</label>
+  <input type="text" id="subjectReplace" placeholder="Example: [S]">
+
+  <label>Content-Type Replacement:</label>
+  <input type="text" id="contentTypeReplace" placeholder="Example: text/html; charset=utf-8">
+
+  <label>From Name Replacement:</label>
+  <input type="text" id="fromNameReplace" placeholder="Example: Value">
+
+  <div class="options">
+    <label><input type="checkbox" id="replaceDate" checked> Replace Date with [DATE]</label>
+    <label><input type="checkbox" id="replaceTo" checked> Replace To: with [*to]</label>
+    <label><input type="checkbox" id="addCc" checked> Add “Cc: [*to]” if CC missing</label>
+    <label><input type="checkbox" id="keepReceived" checked> Keep “Received:” headers</label>
+    <label><input type="checkbox" id="removeBlocks" checked> Remove "Original Message"</label>
+    <label><input type="checkbox" id="removeSecurity" checked> Remove ARC, DKIM, SPF, etc</label>
+    <label><input type="checkbox" id="keepXReceived"> Keep X-Received headers</label>
+    <label><input type="checkbox" id="updateSender"> Update or Add Sender</label>
+  </div>
+
+  <button id="processBtn" onclick="processHeadersV8()">Process Headers</button>
+  <button id="copyButton" onclick="copyResult()">Copy Result</button>
+</div>
+```
+
+  </div>
+
+  <div class="box">
+    <h2>📤 Processed Headers</h2>
+    <textarea id="outputHeaders" readonly></textarea>
+  </div>
+
+</div>
+
+<script>
+
+function processHeadersV8() {
+
+let btn = document.getElementById("processBtn");
+btn.innerText = "Processing...";
+btn.disabled = true;
+btn.classList.add("loading");
+
+setTimeout(()=>{
+
+let text = document.getElementById("inputHeaders").value;
+
+let domainTag = document.getElementById("domainReplace").value.trim();
+let messageTag = document.getElementById("messageTag").value.trim();
+let subjectTag = document.getElementById("subjectReplace").value.trim();
+let contentTag = document.getElementById("contentTypeReplace").value.trim();
+let fromNameTag = document.getElementById("fromNameReplace").value.trim();
+
+let lines = text.split("\n");
+let result = [];
+
+let skipBlock = false;
+let skipSecurityLines = false;
+
+const removeHeaders = [
+"arc-seal:", "arc-message-signature:", "arc-authentication-results:",
+"dkim-signature:", "received-spf:", "delivered-to:", "authentication-results:",
+"x-google-smtp-source:", "return-path:", "sender:", "x-received:"
+];
+
+lines.forEach(line => {
+
+let lower = line.toLowerCase();
+
+// remove blocks
+if (document.getElementById("removeBlocks").checked) {
+if (lower.includes("original message") || lower.includes("message d'origine")) skipBlock = true;
+if (skipBlock) {
+if (line.trim() === "") skipBlock = false;
+return;
+}
+}
+
+// remove security
+if (document.getElementById("removeSecurity").checked) {
+
+let headersToRemove = [...removeHeaders];
+
+if (document.getElementById("keepXReceived").checked) {
+headersToRemove = headersToRemove.filter(h => h !== "x-received:");
+}
+
+if (headersToRemove.some(h => lower.startsWith(h))) {
+skipSecurityLines = true;
+return;
+}
+
+if (skipSecurityLines) {
+if (!line.match(/^\s/)) skipSecurityLines = false;
+else return;
+}
+}
+
+// replacements
+if (domainTag && lower.startsWith("from:")) {
+line = line.replace(/@[\w\.-]+/g, "@" + domainTag);
+}
+
+if (fromNameTag && lower.startsWith("from:")) {
+let match = line.match(/<([^>]+)>/);
+if (match) line = `From: ${fromNameTag} <${match[1]}>`;
+}
+
+if (messageTag && lower.startsWith("message-id:")) {
+line = line.replace(/<(.*?)@/, "<$1" + messageTag + "@");
+line = "Message-ID:" + line.substring(line.indexOf(":") + 1);
+}
+
+if (document.getElementById("replaceDate").checked && lower.startsWith("date:")) {
+line = "Date: [DATE]";
+}
+
+if (document.getElementById("replaceTo").checked && lower.startsWith("to:")) {
+line = "To: [*to]";
+}
+
+if (subjectTag && lower.startsWith("subject:")) {
+line = "Subject: " + subjectTag;
+}
+
+if (contentTag && lower.startsWith("content-type:")) {
+line = "Content-Type: " + contentTag;
+}
+
+result.push(line);
+
+});
+
+// add CC
+if (document.getElementById("addCc").checked) {
+
+let hasCc = false;
+let temp = [];
+
+result.forEach(l => {
+temp.push(l);
+let low = l.toLowerCase();
+
+if (low.startsWith("cc:")) hasCc = true;
+
+if (!hasCc && low.startsWith("to:")) {
+temp.push("Cc: [*to]");
+hasCc = true;
+}
+});
+
+result = temp;
+}
+
+// update sender AFTER From
+if (document.getElementById("updateSender").checked) {
+
+let hasSender = false;
+let temp = [];
+
+result.forEach((l, index) => {
+
+let lower = l.toLowerCase();
+
+// إذا كان sender موجود نعدلوه
+if (lower.startsWith("sender:")) {
+hasSender = true;
+l = l.replace(/@[\w\.-]+/, "@[RDNS]");
+}
+
+// نضيف السطر الحالي
+temp.push(l);
+
+// إذا لقينا From وماكانش Sender نضيفوه مباشرة من بعد
+if (!hasSender && lower.startsWith("from:")) {
+temp.push("Sender: support.[10AN]@[RDNS]");
+hasSender = true;
+}
+
+});
+
+result = temp;
+}
+
+// output
+document.getElementById("outputHeaders").value = result.join("\n");
+
+// restore button
+btn.innerText = "Process Headers";
+btn.disabled = false;
+btn.classList.remove("loading");
+
+},100);
+
+}
+
+function copyResult(){
+
+const output = document.getElementById("outputHeaders");
+
+navigator.clipboard.writeText(output.value).then(()=>{
+let btn = document.getElementById("copyButton");
+btn.innerText = "Copied ✅";
+
+setTimeout(()=>{
+btn.innerText = "Copy Result";
+},1500);
+});
+
+}
+
+</script>
+
+</body>
+</html>
